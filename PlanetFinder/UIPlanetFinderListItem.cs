@@ -820,199 +820,55 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
             return result;
         }
 
-        /// <summary>
-        /// Vein cells of the target resource as "mined / total", summed over the row.
-        /// Total is the sum of VeinGroup.count. A cell counts as mined when at least one mining machine
-        /// is attached to it, so a cell used by several machines is still counted once.
-        /// That can only be read while the planet factory is loaded, so planets whose data was released
-        /// count as not mined.
-        /// </summary>
         public void GetVeinCellCountForPlanet(PlanetListData ld, out int mined, out int total)
         {
-            mined = 0;
-            total = 0;
-            if (ld == null || itemId <= 0)
-            {
-                return;
-            }
-            List<VeinGroup[]> groupArrays = CollectVeinGroups(ld);
-            foreach (VeinGroup[] veinGroups in groupArrays)
-            {
-                if (veinGroups == null)
-                {
-                    continue;
-                }
-                for (int i = 1; i < veinGroups.Length; i++)
-                {
-                    if ((int)veinGroups[i].type == itemId)
-                    {
-                        total += veinGroups[i].count;
-                    }
-                }
-            }
-            if (total <= 0)
-            {
-                return;
-            }
-            bool countReused = PLFN.countReusedVeinGroups.Value;
-            //same order as CollectVeinGroups, so the matching planet is found by index
-            List<PlanetData> planets = CollectPlanets(ld);
-            for (int a = 0; a < groupArrays.Count; a++)
-            {
-                if (groupArrays[a] == null || a >= planets.Count)
-                {
-                    continue;
-                }
-                PlanetFactory factory = planets[a]?.factory;
-                VeinData[] veinPool = factory?.veinPool;
-                if (factory == null || veinPool == null)
-                {
-                    continue;
-                }
-                int cursor = factory.veinCursor;
-                if (cursor > veinPool.Length)
-                {
-                    cursor = veinPool.Length;
-                }
-                for (int i = 1; i < cursor; i++)
-                {
-                    VeinData vein = veinPool[i];
-                    if (vein.id == 0 || vein.minerCount <= 0)
-                    {
-                        continue;
-                    }
-                    if ((int)vein.type == itemId)
-                    {
-                        //a cell covered by several machines counts once, or once per machine
-                        mined += countReused ? (vein.minerCount > 4 ? 4 : vein.minerCount) : 1;
-                    }
-                }
-            }
+            GetVeinCounts(ld, out mined, out total, out _, out _);
         }
 
-        /// <summary>
-        /// Vein group count of the target resource as "mined / total", summed over the row.
-        /// By default a group counts as mined when any of its veins has a mining machine attached, so a
-        /// reused group is counted once. With PLFN.countReusedVeinGroups the same group is counted once
-        /// per mining machine covering it, so the mined count can exceed the total.
-        /// </summary>
         public void GetVeinGroupCountForPlanet(PlanetListData ld, out int mined, out int total)
         {
-            mined = 0;
-            total = 0;
-            if (ld == null || itemId <= 0)
-            {
-                return;
-            }
-            List<VeinGroup[]> groupArrays = CollectVeinGroups(ld);
-            foreach (VeinGroup[] veinGroups in groupArrays)
-            {
-                if (veinGroups == null)
-                {
-                    continue;
-                }
-                for (int i = 1; i < veinGroups.Length; i++)
-                {
-                    if ((int)veinGroups[i].type == itemId)
-                    {
-                        total++;
-                    }
-                }
-            }
-            if (total <= 0)
-            {
-                return;
-            }
+            GetVeinCounts(ld, out _, out _, out mined, out total);
+        }
+
+        // Use one factory scan for both columns. Totals can still be shown when
+        // the factory is not available, but there are no live bindings to count.
+        private void GetVeinCounts(PlanetListData ld, out int minedCells, out int totalCells,
+            out int minedGroups, out int totalGroups)
+        {
+            minedCells = totalCells = minedGroups = totalGroups = 0;
+            if (ld == null || itemId <= 0) return;
             bool countReused = PLFN.countReusedVeinGroups.Value;
-            //same order as CollectVeinGroups, so the matching planet is found by index
-            List<PlanetData> planets = CollectPlanets(ld);
-            for (int a = 0; a < groupArrays.Count; a++)
+            if (ld.planetData != null)
             {
-                VeinGroup[] veinGroups = groupArrays[a];
-                if (veinGroups == null || a >= planets.Count)
-                {
-                    continue;
-                }
-                PlanetFactory factory = planets[a]?.factory;
-                VeinData[] veinPool = factory?.veinPool;
-                if (factory == null || veinPool == null)
-                {
-                    continue;
-                }
-                int groupCount = veinGroups.Length;
-                bool[] minedGroup = new bool[groupCount];
-                List<HashSet<int>> groupMiners = countReused ? NewMinerSets(groupCount) : null;
-                int cursor = factory.veinCursor;
-                if (cursor > veinPool.Length)
-                {
-                    cursor = veinPool.Length;
-                }
-                for (int i = 1; i < cursor; i++)
-                {
-                    VeinData vein = veinPool[i];
-                    if (vein.id == 0 || vein.minerCount <= 0)
-                    {
-                        continue;
-                    }
-                    int groupIndex = vein.groupIndex;
-                    if (groupIndex > 0 && groupIndex < groupCount)
-                    {
-                        minedGroup[groupIndex] = true;
-                        if (groupMiners != null)
-                        {
-                            AddMiners(groupMiners[groupIndex], vein);
-                        }
-                    }
-                }
-                for (int i = 1; i < veinGroups.Length; i++)
-                {
-                    if ((int)veinGroups[i].type != itemId)
-                    {
-                        continue;
-                    }
-                    if (groupMiners != null)
-                    {
-                        mined += groupMiners[i].Count;
-                    }
-                    else if (minedGroup[i])
-                    {
-                        mined++;
-                    }
-                }
+                ReadPlanet(ld, countReused, out minedCells, out totalCells, out minedGroups, out totalGroups);
+                return;
+            }
+            if (ld.planetList == null) return;
+            foreach (var row in ld.planetList)
+            {
+                ReadPlanet(row, countReused, out int cells, out int cellTotal, out int groups, out int groupTotal);
+                minedCells += cells;
+                totalCells += cellTotal;
+                minedGroups += groups;
+                totalGroups += groupTotal;
             }
         }
 
-        private static List<HashSet<int>> NewMinerSets(int groupCount)
+        private void ReadPlanet(PlanetListData row, bool countReused, out int minedCells, out int totalCells,
+            out int minedGroups, out int totalGroups)
         {
-            List<HashSet<int>> result = new List<HashSet<int>>(groupCount);
-            for (int i = 0; i < groupCount; i++)
+            minedCells = totalCells = minedGroups = totalGroups = 0;
+            if (row?.planetData == null) return;
+            var groups = row.VeinGroups();
+            if (groups == null) return;
+            for (int i = 1; i < groups.Length; i++)
             {
-                result.Add(new HashSet<int>());
+                if ((int)groups[i].type != itemId) continue;
+                totalCells += groups[i].count;
+                totalGroups++;
             }
-            return result;
-        }
-
-        /// <summary>
-        /// Records every mining machine covering this vein, so that one machine covering several veins
-        /// of the same group is still counted once for that group.
-        /// </summary>
-        private static void AddMiners(HashSet<int> miners, VeinData vein)
-        {
-            int count = vein.minerCount;
-            if (count > 4)
-            {
-                count = 4;
-            }
-            for (int m = 0; m < count; m++)
-            {
-                int minerId = m == 0 ? vein.minerId0 : m == 1 ? vein.minerId1 : m == 2 ? vein.minerId2 : vein.minerId3;
-                if (minerId <= 0)
-                {
-                    //the id is not known yet; a synthetic one per vein still counts the coverage
-                    minerId = -vein.id * 8 - m;
-                }
-                miners.Add(minerId);
-            }
+            if (totalGroups != 0)
+                VeinMiningCounts.Count(row.planetData.factory, groups, itemId, countReused, out minedCells, out minedGroups);
         }
 
         /// <summary>
@@ -1203,8 +1059,9 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
                     valueText.text = "";
                 }
 
-                //vein cells as "(mined/total)"; cyan when anything is being mined there, grey otherwise
-                GetVeinCellCountForPlanet(listData, out int veinMined, out int veinTotal);
+                int veinMined = 0, veinTotal = 0, groupMined = 0, groupTotal = 0;
+                if (gasSpeed <= 0f && (PLFN.showVeinCellCount.Value || PLFN.showVeinGroupCount.Value))
+                    GetVeinCounts(listData, out veinMined, out veinTotal, out groupMined, out groupTotal);
                 if (gasSpeed > 0f)
                 {
                     //gas resources have no vein cells; the (A/B) slot shows the extraction speed of the
@@ -1237,7 +1094,6 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
                 if (gasSpeed <= 0f)
                 {
                     //vein groups as "[mined/total]", placed between the amount and the vein cell count
-                    GetVeinGroupCountForPlanet(listData, out int groupMined, out int groupTotal);
                     if (PLFN.showVeinGroupCount.Value && groupTotal > 0)
                     {
                         groupText.text = "[" + groupMined.ToString() + "/" + groupTotal.ToString() + "]";

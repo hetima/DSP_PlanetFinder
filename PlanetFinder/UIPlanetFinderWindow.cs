@@ -146,6 +146,11 @@ namespace PlanetFinderMod
         public UIItemSelection itemSelection;
         public MyListView planetListView;
         public Text countText;
+        public Text gasCountText;
+        public Text otherCountText;
+        //fixed left edges keep the three footer figures apart even when a count gains a digit
+        private const float ResultGasColumn = 130f;
+        private const float ResultOtherColumn = 240f;
         public InputField searchField;
         public string searchString;
         public UIButton searchFieldClearBtn;
@@ -486,6 +491,10 @@ namespace PlanetFinderMod
 
             countText = Util.CreateText("", 14, "result-count");
             Util.NormalizeRectWithBottomLeft(countText, 2f, 0f, contentTrans);
+            gasCountText = Util.CreateText("", 14, "result-gas-count");
+            Util.NormalizeRectWithBottomLeft(gasCountText, ResultGasColumn, 0f, contentTrans);
+            otherCountText = Util.CreateText("", 14, "result-other-count");
+            Util.NormalizeRectWithBottomLeft(otherCountText, ResultOtherColumn, 0f, contentTrans);
 
             string sbFormat = "                ";
             sb = new StringBuilder(sbFormat, sbFormat.Length + 2);
@@ -511,13 +520,37 @@ namespace PlanetFinderMod
             //pin button: left of the config button. While pinned the window ignores ESC and is kept
             //in front of the other UI layers (see TryClose / _OnUpdate).
             pinned = false;
-            pinBtn = Util.MakeHiliteTextButton("Pin", 36f, 20f);
+            pinBtn = Util.MakeHiliteTextButton("", 22f, 22f);
             //MakeHiliteTextButton only hides the frame when it computes the size itself
             pinBtn.transform.Find("frame")?.gameObject.SetActive(false);
+            //A vector thumbtack replaces the old "Pin" caption. The plate stays as the click target
+            //but is transparent, and only the icon itself changes colour while pinned.
+            Text pinLabel = pinBtn.transform.Find("Text")?.GetComponent<Text>();
+            if (pinLabel != null)
+            {
+                pinLabel.enabled = false;
+            }
+            Image pinPlate = pinBtn.gameObject.GetComponent<Image>();
+            if (pinPlate != null)
+            {
+                pinPlate.color = Color.clear;
+            }
+            RectTransform pinArt = (RectTransform)new GameObject("pushpin", typeof(RectTransform)).transform;
+            pinArt.SetParent(pinBtn.transform, false);
+            pinArt.anchorMin = pinArt.anchorMax = pinArt.pivot = new Vector2(0.5f, 0.5f);
+            pinArt.anchoredPosition = Vector2.zero;
+            pinArt.sizeDelta = new Vector2(20f, 20f);
+            Image pinIcon = pinArt.gameObject.AddComponent<Image>();
+            pinIcon.sprite = PushpinSprite.Get();
+            pinIcon.preserveAspect = true;
+            pinIcon.raycastTarget = false;
+            pinIcon.color = Color.white;
+            pinBtn.transitions = new UIButton.Transition[] { PinTransition(pinIcon) };
+            pinBtn.RefreshTransitionsImmediately();
             pinBtn.button.onClick.AddListener(OnPinButtonClick);
-            //top is chosen so that the button's centre (top + 10) matches the centre of the 32px
+            //top is chosen so that the button's centre (top + 11) matches the centre of the 32px
             //config button next to it (20 + 16)
-            Util.NormalizeRectWithTopLeft(pinBtn, 118f, 26f, windowTrans);
+            Util.NormalizeRectWithTopLeft(pinBtn, 126f, 25f, windowTrans);
             pinBtn.gameObject.name = "pin-button";
             pinBtn.gameObject.SetActive(true);
             pinBtn.tips.tipTitle = "Always On Top";
@@ -609,10 +642,30 @@ namespace PlanetFinderMod
         {
             if (pinBtn != null)
             {
-                //only the game's own highlight state, the label text stays the same
+                //only the game's own highlight state; the icon keeps its shape and turns orange
                 pinBtn.highlighted = pinned;
+                pinBtn.RefreshTransitionsImmediately();
             }
             ApplyPinOrder();
+        }
+
+        private static UIButton.Transition PinTransition(Graphic target)
+        {
+            Color ordinary = new Color(1f, 1f, 1f, 0.53f);
+            return new UIButton.Transition
+            {
+                target = target,
+                normalColor = ordinary,
+                mouseoverColor = Color.Lerp(ordinary, Color.white, 0.18f),
+                pressedColor = Color.Lerp(ordinary, Color.white, 0.28f),
+                disabledColor = new Color(ordinary.r, ordinary.g, ordinary.b, ordinary.a * 0.46f),
+                //zero damp lets the pointer overwrite the highlighted colour; use the damped path
+                damp = 0.45f,
+                highlightColorOverride = new Color(1f, 0.78f, 0.38f, 1f),
+                mouseoverSize = 1f,
+                pressedSize = 1f,
+                highlightSizeMultiplier = 1f
+            };
         }
 
         /// <summary>
@@ -1161,7 +1214,7 @@ namespace PlanetFinderMod
 
             if (_planetList.Count > 0)
             {
-                string result = "Result: " + _planetList.Count.ToString();
+                countText.text = "Result: " + _planetList.Count.ToString();
                 //scopes other than Sys list planets, so gas giants (including ice giants) can be counted here.
                 //planets marked [GAS] in the list are exactly these.
                 if (scope != Scope.System)
@@ -1174,14 +1227,20 @@ namespace PlanetFinderMod
                             gasCount++;
                         }
                     }
-                    result += "  GAS: " + gasCount.ToString();
-                    result += "  Others: " + (_planetList.Count - gasCount).ToString();
+                    gasCountText.text = "GAS: " + gasCount.ToString();
+                    otherCountText.text = "Others: " + (_planetList.Count - gasCount).ToString();
                 }
-                countText.text = result;
+                else
+                {
+                    gasCountText.text = "";
+                    otherCountText.text = "";
+                }
             }
             else
             {
                 countText.text = "";
+                gasCountText.text = "";
+                otherCountText.text = "";
             }
         }
 

@@ -333,19 +333,32 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
 
         void Start()
         {
-            viewBtn.onClick += OnViewButtonClick;
-            viewBtn.gameObject.SetActive(false);
+            if (viewBtn != null)
+            {
+                viewBtn.onClick += OnViewButtonClick;
+            }
             if (locateBtn != null)
             {
                 locateBtn.onClick += OnLocateButtonClick;
-                locateBtn.gameObject.SetActive(false);
             }
+            ShowRowButtons(false);
+        }
+
+        private void OnDisable()
+        {
+            // Hiding a row or its window can skip OnPointerExit. Clear both the buttons'
+            // activeSelf state and the type tooltip owned by this row.
+            RowTip.HideFor(this);
+            ShowRowButtons(false);
         }
 
         //rows are recycled, so visibility of the row buttons has to follow the current setting every time
         public void ShowRowButtons(bool show)
         {
-            viewBtn.gameObject.SetActive(show);
+            if (viewBtn != null)
+            {
+                viewBtn.gameObject.SetActive(show);
+            }
             if (locateBtn != null)
             {
                 locateBtn.gameObject.SetActive(show && PLFN.showLocateButtonInList.Value);
@@ -384,8 +397,6 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
             }
             return "";
         }
-
-        private static bool loggedThemeName;
 
         private static bool IsChineseUi()
         {
@@ -579,6 +590,8 @@ item.nameText.rectTransform.anchoredPosition = new Vector2(8f + leftPadding, 0f)
 
         public void Init(in PlanetListData d, UIPlanetFinderWindow window_)
         {
+            // A recycled row can be rebound while still active under a stationary pointer.
+            RowTip.HideFor(this);
             listData = d;
             firstRefleshed = false;
             window = window_;

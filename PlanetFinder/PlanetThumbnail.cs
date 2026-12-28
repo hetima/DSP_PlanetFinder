@@ -15,7 +15,6 @@ namespace PlanetFinderMod
         private static readonly Dictionary<long, Sprite> planetCache = new Dictionary<long, Sprite>();
         private static readonly Dictionary<string, Sprite> starCache = new Dictionary<string, Sprite>();
         private static bool loggedFailure;
-        private static bool loggedSummary;
         private static Sprite outline;
 
         public static Sprite Get(PlanetData pd)

@@ -172,104 +172,176 @@ namespace PlanetFinderMod
         public List<PlanetListData> _allStarList = new List<PlanetListData>(80);
         public List<PlanetListData> _planetList = new List<PlanetListData>(800);
 
+        // Unity UI objects (including Text) may only be touched from the main thread.
+        // The calculation thread publishes title snapshots here and _OnUpdate applies
+        // the newest one on the main thread.
+        private sealed class PendingTitle
+        {
+            public readonly int Generation;
+            public readonly string Text;
+
+            public PendingTitle(int generation, string text)
+            {
+                Generation = generation;
+                Text = text;
+            }
+        }
+
         private static Thread _planetCalculateThread = null;
-        public bool _stopThread;
+        private readonly object _calculationSync = new object();
+        private int _calculationGeneration = 0;
+        private PendingTitle _pendingTitle = null;
         private static UIPlanetFinderWindow _instance = null;
 
-        private static void PlanetCalculateThreadMain()
+        private bool IsCalculationCurrent(int generation)
         {
-            long seedKey64 = GameMain.data.gameDesc.seedKey64;
-            int planetCount = _instance._allPlanetList?.Count ?? 0;
-            Thread.Sleep(3000);
-            MyWindowCtl.SetTitle(_instance, "Planet Finder");
-            for (int i = 0; i < planetCount; i++)
+            return generation == Volatile.Read(ref _calculationGeneration);
+        }
+
+        // Caller holds _calculationSync, so a generation check and publication cannot be
+        // split by EndGame/BeginGame.
+        private void QueueTitle(int generation, string title)
+        {
+            if (!IsCalculationCurrent(generation))
             {
-                if(_instance._stopThread || planetCount != _instance._allPlanetList.Count || seedKey64 != GameMain.data.gameDesc.seedKey64)
+                return;
+            }
+            Interlocked.Exchange(ref _pendingTitle, new PendingTitle(generation, title));
+        }
+
+        // Caller holds _calculationSync. Monitor.Wait releases it while the worker sleeps, so
+        // EndGame can take the lock and cancel without waiting for the initial 3 second delay.
+        private bool WaitForCalculation(int generation, int milliseconds)
+        {
+            if (!IsCalculationCurrent(generation))
+            {
+                return false;
+            }
+            Monitor.Wait(_calculationSync, milliseconds);
+            return IsCalculationCurrent(generation);
+        }
+
+        private void ApplyPendingTitle()
+        {
+            PendingTitle pending = Interlocked.Exchange(ref _pendingTitle, null);
+            if (pending != null && IsCalculationCurrent(pending.Generation))
+            {
+                MyWindowCtl.SetTitle(this, pending.Text);
+            }
+        }
+
+        private void PlanetCalculateThreadMain(int generation)
+        {
+            // Every generation check and every game-data access happen under this lock.
+            // EndGame takes the same lock before invalidating the generation, so once it
+            // returns no old worker can still be inside a check-then-act section.
+            lock (_calculationSync)
+            {
+                if (!IsCalculationCurrent(generation))
                 {
                     return;
                 }
-                PlanetListData item = _instance._allPlanetList[i];
-                MyWindowCtl.SetTitle(_instance, "Init... (" + PlanetListData.CalculatedOrLoadedCount(_instance._allPlanetList).ToString() + "/" + planetCount.ToString() + ")");
-                if (!item.IsCalculatedOrLoaded() )
+                GameData game = GameMain.data;
+                if (game == null || game.gameDesc == null)
                 {
-                    bool needsFree = true;
-                    if (item.planetData.scanning)
+                    return;
+                }
+                long seedKey64 = game.gameDesc.seedKey64;
+                int planetCount = _allPlanetList?.Count ?? 0;
+                if (!WaitForCalculation(generation, 3000))
+                {
+                    return;
+                }
+                QueueTitle(generation, "Planet Finder");
+                for (int i = 0; i < planetCount; i++)
+                {
+                    if (!IsCalculationCurrent(generation) || planetCount != _allPlanetList.Count || seedKey64 != GameMain.data.gameDesc.seedKey64)
                     {
-                        needsFree = false;
+                        return;
+                    }
+                    PlanetListData item = _allPlanetList[i];
+                    QueueTitle(generation, "Init... (" + PlanetListData.CalculatedOrLoadedCount(_allPlanetList).ToString() + "/" + planetCount.ToString() + ")");
+                    if (!item.IsCalculatedOrLoaded())
+                    {
+                        if (!item.planetData.scanning)
+                        {
+                            if (!IsCalculationCurrent(generation))
+                            {
+                                return;
+                            }
+                            PlanetModelingManager.RequestScanPlanet(item.planetData);
+                        }
+                        for (;;)
+                        {
+                            if (!WaitForCalculation(generation, 100))
+                            {
+                                return;
+                            }
+                            if (item.planetData.scanned)
+                            {
+                                VeinGroup[] v = item.planetData.runtimeVeinGroups;
+                                int num = v.Length;
+                                int num2 = (num >= 1) ? num : 1;
+                                VeinGroup[] copy = new VeinGroup[num2];
+                                Array.Copy(v, copy, num);
+                                copy[0].SetNull();
+                                // Publish only after the copy is complete: the main thread may
+                                // read cachedVeinGroups as soon as the reference is non-null.
+                                item.cachedVeinGroups = copy;
+
+                                //No need free https://github.com/GreyHak/dsp-csv-gen/issues/30
+                                //if (needsFree)
+                                //{
+                                //    StarData localStar = GameMain.localStar;
+                                //    int starId;
+                                //    if (localStar != null)
+                                //    {
+                                //        starId = localStar.id;
+                                //    }
+                                //    else
+                                //    {
+                                //        starId = 0;
+                                //    }
+                                //    if (item.planetData.id / 100 != starId)
+                                //    {
+                                //        //free
+                                //        if (item.planetData.data != null)
+                                //        {
+                                //            item.planetData.data.Free();
+                                //            item.planetData.data = null;
+                                //        }
+                                //        //item.planetData.modData = null;
+                                //        if (item.planetData.aux != null)
+                                //        {
+                                //            item.planetData.aux.Free();
+                                //            item.planetData.aux = null;
+                                //        }
+                                //        item.planetData.scanned = false;
+                                //    }
+                                //}
+                                break;
+                            }
+                        }
                     }
                     else
                     {
-                        if (_instance._stopThread)
-                        {
-                            return;
-                        }
-                        PlanetModelingManager.RequestScanPlanet(item.planetData);
-                    }
-                    for (;;)
-                    {
-                        Thread.Sleep(100);
-                        if (_instance._stopThread)
-                        {
-                            return;
-                        }
-                        if (item.planetData.scanned)
-                        {
-                            VeinGroup[] v = item.planetData.runtimeVeinGroups;
-                            int num = v.Length;
-                            int num2 = (num >= 1) ? num : 1;
-                            item.cachedVeinGroups = new VeinGroup[num2];
-                            Array.Copy(v, item.cachedVeinGroups, num);
-                            item.cachedVeinGroups[0].SetNull();
-
-                            //No need free https://github.com/GreyHak/dsp-csv-gen/issues/30
-                            //if (needsFree)
-                            //{
-                            //    StarData localStar = GameMain.localStar;
-                            //    int starId;
-                            //    if (localStar != null)
-                            //    {
-                            //        starId = localStar.id;
-                            //    }
-                            //    else
-                            //    {
-                            //        starId = 0;
-                            //    }
-                            //    if (item.planetData.id / 100 != starId)
-                            //    {
-                            //        //free
-                            //        if (item.planetData.data != null)
-                            //        {
-                            //            item.planetData.data.Free();
-                            //            item.planetData.data = null;
-                            //        }
-                            //        //item.planetData.modData = null;
-                            //        if (item.planetData.aux != null)
-                            //        {
-                            //            item.planetData.aux.Free();
-                            //            item.planetData.aux = null;
-                            //        }
-                            //        item.planetData.scanned = false;
-                            //    }
-                            //}
-                            break;
-                        }
+                        VeinGroup[] v = item.planetData.runtimeVeinGroups;
+                        int num = v.Length;
+                        int num2 = (num >= 1) ? num : 1;
+                        VeinGroup[] copy = new VeinGroup[num2];
+                        Array.Copy(v, copy, num);
+                        copy[0].SetNull();
+                        item.cachedVeinGroups = copy;
                     }
                 }
-                else
+                if (!IsCalculationCurrent(generation))
                 {
-                    VeinGroup[] v = item.planetData.runtimeVeinGroups;
-                    int num = v.Length;
-                    int num2 = (num >= 1) ? num : 1;
-                    item.cachedVeinGroups = new VeinGroup[num2];
-                    Array.Copy(v, item.cachedVeinGroups, num);
-                    item.cachedVeinGroups[0].SetNull();
+                    return;
                 }
+                QueueTitle(generation, "Planet Finder");
+                PLFN.Log("loading vein data completed");
             }
-            MyWindowCtl.SetTitle(_instance, "Planet Finder");
-            PLFN.Log("loading vein data completed");
-
         }
-
 
         public static UIPlanetFinderWindow CreateInstance()
         {
@@ -288,62 +360,79 @@ namespace PlanetFinderMod
                 return;
             }
             _eventLock = true;
-            //calculated = false;
-            //calculating = false;
-
-            GalaxyData galaxy = GameMain.galaxy;
-            _allPlanetList.Clear();
-            _allStarList.Clear();
-            _planetList.Clear();
-            for (int i = 0; i < galaxy.starCount; i++)
+            try
             {
-                StarData star = galaxy.stars[i];
-                PlanetListData sd = new PlanetListData()
+                lock (_calculationSync)
                 {
-                    planetData = null,
-                    starData = star,
-                    distanceForSort = 0,
-                    distanceStr = null,
-                    itemId = targetItemId,
-                    shouldShow = false,
-                    planetList = new List<PlanetListData>(),
-                };
-                _allStarList.Add(sd);
-                for (int j = 0; j < star.planetCount; j++)
-                {
-                    PlanetData planetData = star.planets[j];
-                    PlanetListData d = new PlanetListData()
+                    int generation = Interlocked.Increment(ref _calculationGeneration);
+                    Interlocked.Exchange(ref _pendingTitle, null);
+                    // Wake an old worker that is in Monitor.Wait; it will see the new generation
+                    // after this lock is released and return without touching the new lists.
+                    Monitor.PulseAll(_calculationSync);
+                    MyWindowCtl.SetTitle(this, "Planet Finder");
+                    //calculated = false;
+                    //calculating = false;
+
+                    GalaxyData galaxy = GameMain.galaxy;
+                    _allPlanetList.Clear();
+                    _allStarList.Clear();
+                    _planetList.Clear();
+                    for (int i = 0; i < galaxy.starCount; i++)
                     {
-                        planetData = planetData,
-                        starData = null,
-                        distanceForSort = 0,
-                        distanceStr = null,
-                        itemId = targetItemId,
-                        shouldShow = false,
-                    };
-                    _allPlanetList.Add(d);
-                    sd.planetList.Add(d);
+                        StarData star = galaxy.stars[i];
+                        PlanetListData sd = new PlanetListData()
+                        {
+                            planetData = null,
+                            starData = star,
+                            distanceForSort = 0,
+                            distanceStr = null,
+                            itemId = targetItemId,
+                            shouldShow = false,
+                            planetList = new List<PlanetListData>(),
+                        };
+                        _allStarList.Add(sd);
+                        for (int j = 0; j < star.planetCount; j++)
+                        {
+                            PlanetData planetData = star.planets[j];
+                            PlanetListData d = new PlanetListData()
+                            {
+                                planetData = planetData,
+                                starData = null,
+                                distanceForSort = 0,
+                                distanceStr = null,
+                                itemId = targetItemId,
+                                shouldShow = false,
+                            };
+                            _allPlanetList.Add(d);
+                            sd.planetList.Add(d);
+                        }
+                    }
+                    searchField.text = "";
+                    searchString = null;
+                    _planetCalculateThread = new Thread(() => PlanetCalculateThreadMain(generation));
+                    _planetCalculateThread.IsBackground = true;
+                    _planetCalculateThread.Start();
                 }
             }
-            searchField.text = "";
-            searchString = null;
-            _stopThread = false;
-            _planetCalculateThread = new Thread(new ThreadStart(PlanetCalculateThreadMain));
-            _planetCalculateThread.Start();
-            _eventLock = false;
+            finally
+            {
+                _eventLock = false;
+            }
         }
 
         public void EndGame()
         {
-            if (_planetCalculateThread != null)
+            // Cancel under the worker's lock. Any check-then-act section already in progress
+            // finishes first; after this returns no old worker can touch the leaving save.
+            // PulseAll wakes Monitor.Wait immediately (including the initial 3 second wait).
+            lock (_calculationSync)
             {
-                _stopThread = true;
-                _planetCalculateThread.Abort();
+                Interlocked.Increment(ref _calculationGeneration);
+                Interlocked.Exchange(ref _pendingTitle, null);
+                Monitor.PulseAll(_calculationSync);
                 _planetCalculateThread = null;
-                //Wait for the calculation thread to abort
-                Thread.Sleep(1600);
+                MyWindowCtl.SetTitle(this, "Planet Finder");
             }
-            MyWindowCtl.SetTitle(this, "Planet Finder");
         }
 
         //public void RequestCalcAll()
@@ -692,7 +781,13 @@ namespace PlanetFinderMod
 
         public override void _OnDestroy()
         {
-
+            lock (_calculationSync)
+            {
+                Interlocked.Increment(ref _calculationGeneration);
+                Interlocked.Exchange(ref _pendingTitle, null);
+                Monitor.PulseAll(_calculationSync);
+                _planetCalculateThread = null;
+            }
         }
 
         public override bool _OnInit()
@@ -740,6 +835,8 @@ namespace PlanetFinderMod
 
         public override void _OnClose()
         {
+            // The tooltip lives outside this window, so a hotkey close must hide it explicitly.
+            RowTip.Hide();
             popupMenuBase.SetActive(false);
             searchField.onValueChanged.RemoveAllListeners();
             searchField.onEndEdit.RemoveAllListeners();
@@ -752,6 +849,7 @@ namespace PlanetFinderMod
 
         public override void _OnUpdate()
         {
+            ApplyPendingTitle();
             needsReflesh = false;
             if (VFInput.escape && !UIRoot.instance.uiGame.starmap.active && !VFInput.inputing)
             {

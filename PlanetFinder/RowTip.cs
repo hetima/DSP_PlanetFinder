@@ -118,6 +118,15 @@ namespace PlanetFinderMod
             }
         }
 
+        // Hiding or recycling one row must not dismiss a tooltip that belongs to another row.
+        public static void HideFor(UIPlanetFinderListItem item)
+        {
+            if (ReferenceEquals(currentItem, item))
+            {
+                Hide();
+            }
+        }
+
         private static void Ensure(UIPlanetFinderListItem item)
         {
             if (instance != null)
